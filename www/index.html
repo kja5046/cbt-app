@@ -186,6 +186,10 @@
   .cs-hint{text-align:center;color:var(--sub2);font-size:13.5px;margin:0 0 16px;min-height:1.6em}
   .cs-hint.bad{color:var(--bad)} .cs-hint.ok{color:var(--ok)}
   .cs-actions{display:flex;gap:8px;justify-content:center}
+  .sp-view{letter-spacing:.12em}
+  .sp-tiles{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:0 0 18px}
+  .sp-tile{width:46px;height:52px;border:1px solid var(--border);border-radius:12px;background:#fff;font-size:22px;font-weight:700;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .sp-tile:disabled{opacity:.25;cursor:default}
   .shake{animation:shake .3s}
   @keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
   @media (max-width:560px){
@@ -1396,7 +1400,30 @@ let memoMods = [];      // 외우기 종류 목록 (초성 타자 등)
 let memoCards = [];     // 전체 카드
 let memoLog = [];       // 내가 푼 기록 (로그인 전에도 쌓임)
 let memoSel = { subject:'' };
-const MEMO_ICON = { choseong:'⌨️', cloze:'📝', eng_word:'🔤' };
+const MEMO_ICON = { choseong:'⌨️', cloze:'📝', eng_word:'🔤', class_num:'🔢', marc_tag:'🏷️', who:'🧑‍🏫' };
+/* 종류별 안내 문구와 입력 방식 */
+const MEMO_MODE = {
+  class_num: { hint:'자릿수를 보고 분류기호를 쳐요', numeric:true },
+  marc_tag:  { hint:'자릿수를 보고 태그 번호를 쳐요', numeric:true },
+  who:       { hint:'초성을 보고 학자 이름을 쳐요' },
+  cloze:     { hint:'빈칸에 들어갈 말을 초성을 보고 쳐요' },
+  choseong:  { hint:'초성을 보고 용어를 쳐요' },
+};
+
+/* 문장 빈칸: {{ }} 하나마다 문제 하나로 펼친다. 나머지 빈칸은 채워서 보여준다 */
+function expandCloze(cards){
+  const out = [];
+  for (const c of cards){
+    const blanks = [...c.prompt.matchAll(/\{\{(.+?)\}\}/g)].map(m => m[1]);
+    if (!blanks.length){ out.push(c); continue; }
+    blanks.forEach((b, i) => {
+      let n = -1;
+      const prompt = c.prompt.replace(/\{\{(.+?)\}\}/g, (_, w) => (++n === i ? '(　　　)' : w));
+      out.push({ ...c, prompt, answer: b, accept: [], label: c.answer });
+    });
+  }
+  return out;
+}
 
 /* 한글 분해: 초성 표시와 "치는 중인 글자" 판정에 쓴다 */
 const CHO  = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
@@ -1577,11 +1604,16 @@ function memoPick(modId){
 
   document.getElementById('mBack').onclick = renderMemo;
   app.querySelectorAll('[data-subj]').forEach(b => b.onclick = () => { memoSel.subject = b.dataset.subj; memoPick(modId); });
-  document.getElementById('mGo').onclick = () => playChoseong(memoDeck(pool, 20), () => memoPick(modId));
+  document.getElementById('mGo').onclick = () => {
+    const exit = () => memoPick(modId);
+    if (modId === 'eng_word') return playSpell(memoDeck(pool, 20), exit);
+    const deck = memoDeck(pool, 20);
+    playChoseong(modId === 'cloze' ? expandCloze(deck) : deck, exit, MEMO_MODE[modId] || MEMO_MODE.choseong);
+  };
 }
 
-/* 초성 타자 */
-function playChoseong(deck, onExit){
+/* 초성 타자 (학자·분류기호·태그·문장 빈칸도 같은 화면을 쓴다) */
+function playChoseong(deck, onExit, opts = MEMO_MODE.choseong){
   setTabs(false);
   let idx = 0, score = 0, missed = false, phase = 'type';
   const log = [];
@@ -1601,7 +1633,7 @@ function playChoseong(deck, onExit){
       <label class="cs-answer" id="csAns">
         <div class="cs-view" id="csView"></div>
         <input class="cs-input" id="csIn" autocomplete="off" autocorrect="off" autocapitalize="off"
-          spellcheck="false" enterkeyhint="done" aria-label="정답 입력" />
+          spellcheck="false" enterkeyhint="done" aria-label="정답 입력" ${opts.numeric ? 'inputmode="numeric"' : ''} />
       </label>
     </form>
     <p class="cs-hint" id="csHint"></p>
@@ -1648,12 +1680,12 @@ function playChoseong(deck, onExit){
     phase = 'type'; missed = false;
     inp.value = ''; inp.readOnly = false;
     $('csPos').textContent = `${idx + 1} / ${deck.length}`;
-    $('csSubj').textContent = c.subject || '';
+    $('csSubj').textContent = [c.subject, c.label].filter(Boolean).join(' · ');
     $('csPrompt').textContent = c.prompt;
     const yrs = (c.meta && c.meta.years) || [];
     $('csFire').innerHTML = yrs.length
       ? `<span class="cs-fire">🔥 ${esc(yrs[yrs.length - 1])} 출제${c.meta.count10 ? ` · 최근 10년 ${esc(c.meta.count10)}번` : ''}</span>` : '';
-    hint.className = 'cs-hint'; hint.textContent = '초성을 보고 용어를 쳐요';
+    hint.className = 'cs-hint'; hint.textContent = opts.hint;
     $('csSkip').style.display = ''; $('csOk').textContent = '확인';
     paint();
   }
@@ -1715,7 +1747,7 @@ function playChoseong(deck, onExit){
           <div style="color:var(--sub);font-size:13.5px;margin-top:4px">${esc(c.prompt)}</div></div>`).join('')}` : ''}`;
     $('csDone').onclick = onExit;
     const again = $('csAgain');
-    if (again) again.onclick = () => playChoseong(wrong.sort(() => Math.random() - .5), onExit);
+    if (again) again.onclick = () => playChoseong(wrong.sort(() => Math.random() - .5), onExit, opts);
   }
 
   inp.addEventListener('input', () => { if (phase === 'type') paint(); });
@@ -1733,6 +1765,144 @@ function playChoseong(deck, onExit){
 
   load();
   inp.focus();
+}
+
+/* 영단어 맞추기: 흩어진 글자를 순서대로 눌러 단어를 만든다 */
+function playSpell(deck, onExit){
+  setTabs(false);
+  let idx = 0, score = 0, missed = false, phase = 'type', picked = [];
+  const log = [];
+
+  app.innerHTML = `
+    <div class="cs-top">
+      <button class="link" id="spQuit">← 그만</button>
+      <span id="spPos"></span>
+      <span><b id="spScore">0</b> 정답</span>
+    </div>
+    <div class="cs-card">
+      <div class="cs-subj">뜻</div>
+      <div class="cs-prompt" id="spPrompt"></div>
+    </div>
+    <div class="cs-answer"><div class="cs-view sp-view" id="spView"></div></div>
+    <p class="cs-hint" id="spHint"></p>
+    <div class="sp-tiles" id="spTiles"></div>
+    <div class="cs-actions">
+      <button class="btn sec" id="spBack" type="button">⌫ 지우기</button>
+      <button class="btn sec" id="spSkip" type="button">모르겠어요</button>
+    </div>`;
+
+  const $ = id => document.getElementById(id);
+  const view = $('spView'), hint = $('spHint'), tilesEl = $('spTiles');
+  const card = () => deck[idx];
+  let tiles = [];
+
+  function shuffle(word){
+    const a = [...word.toLowerCase()];
+    for (let t = 0; t < 8; t++){
+      for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+      if (a.join('') !== word.toLowerCase()) break;     // 처음부터 정답 순서로 나오지 않게
+    }
+    return a.map((ch, i) => ({ ch, i }));
+  }
+
+  function paint(){
+    const word = card().answer.toLowerCase();
+    view.className = 'cs-view sp-view' + (phase === 'ok' ? ' ok' : phase === 'reveal' ? ' reveal' : '');
+    if (phase !== 'type'){ view.textContent = card().answer; }
+    else {
+      view.innerHTML = [...word].map((_, i) =>
+        picked[i] !== undefined ? `<span>${esc(tiles[picked[i]].ch)}</span>` : '<span class="g">_</span>').join('');
+    }
+    tilesEl.innerHTML = tiles.map((t, k) =>
+      `<button class="sp-tile" data-k="${k}" ${picked.includes(k) || phase !== 'type' ? 'disabled' : ''}>${esc(t.ch)}</button>`).join('');
+    tilesEl.querySelectorAll('[data-k]').forEach(b => b.onclick = () => pick(+b.dataset.k));
+    $('spBack').disabled = phase !== 'type' || !picked.length;
+  }
+
+  function load(){
+    phase = 'type'; missed = false; picked = [];
+    tiles = shuffle(card().answer);
+    $('spPos').textContent = `${idx + 1} / ${deck.length}`;
+    $('spPrompt').textContent = card().prompt;
+    hint.className = 'cs-hint'; hint.textContent = '글자를 순서대로 눌러요';
+    $('spSkip').textContent = '모르겠어요';
+    paint();
+  }
+
+  async function pick(k){
+    if (phase !== 'type') return;
+    picked.push(k);
+    paint();
+    if (picked.length < tiles.length) return;
+    const typed = picked.map(p => tiles[p].ch).join('');
+    const ok = [card().answer, ...(card().accept || [])].some(a => a.toLowerCase() === typed);
+    if (ok){
+      phase = 'ok';
+      if (!missed){ score++; $('spScore').textContent = score; }
+      log.push({ c: card(), ok: !missed });
+      await memoRecord(card(), !missed, typed);
+      hint.className = 'cs-hint ok'; hint.textContent = missed ? '맞혔어요. 다음에 다시 나와요' : '정답!';
+      paint();
+      setTimeout(() => { if (phase === 'ok') next(); }, missed ? 1100 : 650);
+    } else {
+      missed = true;
+      hint.className = 'cs-hint bad'; hint.textContent = '순서가 달라요. 다시 눌러 보세요';
+      view.classList.remove('shake'); void view.offsetWidth; view.classList.add('shake');
+      setTimeout(() => { if (phase === 'type'){ picked = []; paint(); } }, 600);
+    }
+  }
+
+  async function reveal(){
+    if (phase === 'reveal') return next();
+    if (phase !== 'type') return;
+    phase = 'reveal';
+    log.push({ c: card(), ok: false });
+    await memoRecord(card(), false, null);
+    hint.className = 'cs-hint bad'; hint.textContent = '정답을 확인하고 다음으로 넘어가요';
+    $('spSkip').textContent = '다음';
+    paint();
+  }
+
+  function next(){
+    idx++;
+    if (idx >= deck.length) return finish();
+    load();
+  }
+
+  function finish(){
+    setTabs(true);
+    const wrong = log.filter(l => !l.ok).map(l => l.c);
+    const pct = Math.round(score / Math.max(log.length, 1) * 100);
+    app.innerHTML = `
+      <div class="result-big">
+        <div class="score">${pct}%</div>
+        <p style="color:var(--sub);margin:6px 0 0">${log.length}개 중 ${score}개 바로 맞힘</p>
+        <div class="row-actions" style="justify-content:center;margin-top:20px">
+          ${wrong.length ? '<button class="btn" id="spAgain">틀린 것만 다시</button>' : ''}
+          <button class="btn sec" id="spDone">끝내기</button>
+        </div>
+      </div>
+      ${wrong.length ? `<h3 class="sec-h">다시 볼 단어</h3>${wrong.map(c => `
+        <div class="note"><div class="q">${esc(c.answer)}</div>
+          <div style="color:var(--sub);font-size:13.5px;margin-top:4px">${esc(c.prompt)}</div></div>`).join('')}` : ''}`;
+    $('spDone').onclick = onExit;
+    const again = $('spAgain');
+    if (again) again.onclick = () => playSpell(wrong.sort(() => Math.random() - .5), onExit);
+  }
+
+  $('spBack').onclick = () => { if (phase === 'type' && picked.length){ picked.pop(); paint(); } };
+  $('spSkip').onclick = reveal;
+  $('spQuit').onclick = () => { setTabs(true); onExit(); };
+  // 컴퓨터 키보드로도: 글자를 치면 남은 타일 중 같은 글자를 누른 것으로 처리
+  const onKey = e => {
+    if (!document.getElementById('spTiles')) return document.removeEventListener('keydown', onKey);
+    if (e.key === 'Backspace') return $('spBack').click();
+    const k = tiles.findIndex((t, i) => t.ch === e.key.toLowerCase() && !picked.includes(i));
+    if (k >= 0) pick(k);
+  };
+  document.addEventListener('keydown', onKey);
+
+  load();
 }
 
 boot();
