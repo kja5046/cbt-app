@@ -153,6 +153,41 @@
   .rec-score{font-weight:700;font-size:16px;white-space:nowrap}
   .rec-score span{display:block;font-size:11px;font-weight:500;color:var(--sub2);text-align:right}
   .rec-score.ok{color:var(--ok)} .rec-score.bad{color:var(--bad)}
+
+  /* ── 외우기 ── */
+  .mm-list{border:1px solid var(--border);border-radius:16px;overflow:hidden}
+  .mm{display:flex;gap:14px;padding:18px 16px;border-bottom:1px solid var(--border);background:#fff}
+  .mm:last-child{border-bottom:none}
+  .mm-ico{width:44px;height:44px;flex:none;border-radius:12px;background:var(--muted);display:flex;align-items:center;justify-content:center;font-size:22px}
+  .mm-body{flex:1;min-width:0}
+  .mm-title{font-weight:700;font-size:16px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .badge{font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;background:var(--muted);color:var(--sub)}
+  .badge.new{background:#e8f0fe;color:#1a56db}
+  .mm-desc{color:var(--sub);font-size:13.5px;margin:3px 0 10px}
+  .mm-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;color:var(--sub)}
+  .mm-foot .btn{padding:8px 14px}
+  .cs-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;font-size:13.5px;color:var(--sub)}
+  .cs-top b{color:var(--fg);font-size:16px}
+  .cs-card{background:var(--muted);border-radius:16px;padding:22px 18px;text-align:center}
+  .cs-subj{font-size:12px;color:var(--sub2);margin-bottom:8px}
+  .cs-prompt{font-size:17px;font-weight:600;line-height:1.6;word-break:keep-all}
+  .cs-fire{display:inline-block;margin-top:12px;font-size:12.5px;font-weight:600;color:#b45309;background:#fef3e2;border-radius:8px;padding:3px 10px}
+  .cs-answer{position:relative;display:block;margin:30px 0 6px;min-height:64px;cursor:text}
+  .cs-view{text-align:center;font-size:clamp(28px,9vw,44px);font-weight:800;letter-spacing:.01em;line-height:1.3;word-break:break-all}
+  .cs-view .g{color:#cfcfcf}
+  .cs-view .a{color:#cfcfcf}
+  .cs-view .x{color:var(--bad)}
+  .cs-view.ok{color:var(--ok)}
+  .cs-view.reveal{color:var(--bad)}
+  .cs-view .caret{display:inline-block;width:3px;height:.95em;background:#1a56db;vertical-align:-.1em;margin:0 1px;animation:blink 1s steps(1) infinite}
+  .cs-answer:not(.focus) .caret{visibility:hidden}
+  @keyframes blink{50%{opacity:0}}
+  .cs-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;border:0;background:transparent;font-size:16px;color:transparent;caret-color:transparent}
+  .cs-hint{text-align:center;color:var(--sub2);font-size:13.5px;margin:0 0 16px;min-height:1.6em}
+  .cs-hint.bad{color:var(--bad)} .cs-hint.ok{color:var(--ok)}
+  .cs-actions{display:flex;gap:8px;justify-content:center}
+  .shake{animation:shake .3s}
+  @keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
   @media (max-width:560px){
     .grid{grid-template-columns:1fr}
     .summary{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
@@ -182,6 +217,7 @@
 <nav class="tabs" id="tabs">
   <button data-view="quiz" aria-pressed="true">문제풀이</button>
   <button data-view="notes" aria-pressed="false">오답노트</button>
+  <button data-view="memo" aria-pressed="false">외우기</button>
 </nav>
 
 <div class="wrap" id="app"><div class="empty">불러오는 중…</div></div>
@@ -225,7 +261,7 @@ let me = null;          // 로그인 사용자 (오프라인이면 캐시된 값
 let notes = [];         // 화면에 쓰는 전체 목록
 let pending = 0;        // 동기화 대기 건수
 let filter = { q:'', subject:'', cause:'', status:'todo' };
-let view = 'quiz';                 // 'quiz' | 'notes'
+let view = 'quiz';                 // 'quiz' | 'notes' | 'memo'
 const tabsEl = document.getElementById('tabs');
 
 function paintTabs(){
@@ -235,7 +271,7 @@ function paintTabs(){
 }
 function setTabs(show){ tabsEl.classList.toggle('hidden', !show); }
 function go(next){ view = next; renderApp(); }
-function renderApp(){ return view === 'quiz' ? renderQuiz() : renderList(); }
+function renderApp(){ return view === 'quiz' ? renderQuiz() : view === 'memo' ? renderMemo() : renderList(); }
 tabsEl.querySelectorAll('[data-view]').forEach(b => b.onclick = () => go(b.dataset.view));
 let toastTimer = null;
 
@@ -249,7 +285,7 @@ function toast(msg){
 }
 
 /* ─────────────── IndexedDB ─────────────── */
-const DB_NAME = 'wrong-notes', DB_VER = 2;
+const DB_NAME = 'wrong-notes', DB_VER = 3;
 let _db = null;
 function db(){
   if (_db) return Promise.resolve(_db);
@@ -261,6 +297,8 @@ function db(){
       if (!d.objectStoreNames.contains('outbox')) d.createObjectStore('outbox', { keyPath:'seq', autoIncrement:true });
       if (!d.objectStoreNames.contains('meta'))   d.createObjectStore('meta',   { keyPath:'key' });
       if (!d.objectStoreNames.contains('questions')) d.createObjectStore('questions', { keyPath:'id' });
+      if (!d.objectStoreNames.contains('memo_cards')) d.createObjectStore('memo_cards', { keyPath:'id' });
+      if (!d.objectStoreNames.contains('memo_log'))   d.createObjectStore('memo_log',   { keyPath:'id' });
     };
     req.onsuccess = () => { _db = req.result; res(_db); };
     req.onerror = () => rej(req.error);
@@ -278,6 +316,7 @@ const idbAll    = s => tx(s, 'readonly',  st => st.getAll());
 const idbPut    = (s, v) => tx(s, 'readwrite', st => st.put(v));
 const idbDel    = (s, k) => tx(s, 'readwrite', st => st.delete(k));
 const idbClear  = s => tx(s, 'readwrite', st => st.clear());
+const idbPutMany = (s, rows) => tx(s, 'readwrite', st => { rows.forEach(r => st.put(r)); });
 const metaGet   = k => tx('meta', 'readonly', st => st.get(k)).then(r => r && r.value);
 const metaSet   = (k, value) => idbPut('meta', { key:k, value });
 
@@ -314,6 +353,11 @@ async function flush(){
       if (item.op === 'attempt'){
         const { error } = await sb.from('attempts').insert({ ...item.payload, user_id: me.id });
         if (error) throw error;
+      } else if (item.op === 'memo'){
+        const { error } = await sb.from('memo_attempts')
+          .upsert({ ...item.payload, user_id: me.id }, { onConflict:'id', ignoreDuplicates:true });
+        // 서버에서 카드가 지워졌으면(외래키 오류) 그 기록은 버리고 다음으로 넘어간다
+        if (error && error.code !== '23503') throw error;
       } else if (item.op === 'delete'){
         const { error } = await sb.from('wrong_notes').delete().eq('id', item.payload.id);
         if (error && error.code !== 'PGRST116') throw error;
@@ -370,6 +414,7 @@ async function boot(){
   notes = (await idbAll('notes')).sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
   me = await metaGet('user');
   await loadQuestions();
+  await memoLoad();
   await refreshPending();
   await renderApp();                 // 네트워크 없이 먼저 그린다
 
@@ -378,10 +423,11 @@ async function boot(){
   if (navigator.onLine && me){
     await flush();
     if (await pull()) await renderApp();
+    await memoPull();
   }
 }
 
-window.addEventListener('online',  async () => { paintStatus(); await resolveUser(); await flush(); if (await pull()) await renderApp(); });
+window.addEventListener('online',  async () => { paintStatus(); await resolveUser(); await flush(); if (await pull()) await renderApp(); await memoPull(); });
 window.addEventListener('offline', paintStatus);
 
 /* 앱(APK)으로 감싸 돌릴 때는 상대경로 '../'가 갈 곳이 없으므로 웹사이트를 새 창으로 연다 */
@@ -1342,6 +1388,351 @@ function startReview(pool){
   }
 
   draw();
+}
+
+/* ═══════════════ 외우기 (기기에 받아두고 오프라인으로) ═══════════════ */
+
+let memoMods = [];      // 외우기 종류 목록 (초성 타자 등)
+let memoCards = [];     // 전체 카드
+let memoLog = [];       // 내가 푼 기록 (로그인 전에도 쌓임)
+let memoSel = { subject:'' };
+const MEMO_ICON = { choseong:'⌨️', cloze:'📝', eng_word:'🔤' };
+
+/* 한글 분해: 초성 표시와 "치는 중인 글자" 판정에 쓴다 */
+const CHO  = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
+const JONG = ['','ㄱ','ㄲ','ㄳ','ㄴ','ㄵ','ㄶ','ㄷ','ㄹ','ㄺ','ㄻ','ㄼ','ㄽ','ㄾ','ㄿ','ㅀ','ㅁ','ㅂ','ㅄ','ㅅ','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+const SPLIT = { 'ㅘ':'ㅗㅏ','ㅙ':'ㅗㅐ','ㅚ':'ㅗㅣ','ㅝ':'ㅜㅓ','ㅞ':'ㅜㅔ','ㅟ':'ㅜㅣ','ㅢ':'ㅡㅣ',
+  'ㄳ':'ㄱㅅ','ㄵ':'ㄴㅈ','ㄶ':'ㄴㅎ','ㄺ':'ㄹㄱ','ㄻ':'ㄹㅁ','ㄼ':'ㄹㅂ','ㄽ':'ㄹㅅ','ㄾ':'ㄹㅌ','ㄿ':'ㄹㅍ','ㅀ':'ㄹㅎ','ㅄ':'ㅂㅅ' };
+const isSyl = ch => { const c = ch.charCodeAt(0); return c >= 0xAC00 && c <= 0xD7A3; };
+const choOf = ch => CHO[Math.floor((ch.charCodeAt(0) - 0xAC00) / 588)];
+function jamo(str){
+  let out = '';
+  for (const ch of String(str).toLowerCase()){
+    if (isSyl(ch)){
+      const c = ch.charCodeAt(0) - 0xAC00;
+      const v = JUNG[Math.floor(c % 588 / 28)], t = JONG[c % 28];
+      out += CHO[Math.floor(c / 588)] + (SPLIT[v] || v) + (SPLIT[t] || t);
+    } else out += SPLIT[ch] || ch;
+  }
+  return out;
+}
+const isAuto = ch => /[\s·ㆍ\-()\/,.]/.test(ch);           // 띄어쓰기·가운뎃점 등은 자동으로 채움
+const memoNorm = s => String(s || '').replace(/[\s·ㆍ\-()\/,.]/g, '').toLowerCase();
+
+async function memoLoad(){
+  memoCards = await idbAll('memo_cards');
+  memoLog   = await idbAll('memo_log');
+  memoMods  = (await metaGet('memoModules')) || [];
+}
+
+async function fetchAll(build){
+  const PAGE = 1000; let all = [], from = 0;
+  for (;;){
+    const { data, error } = await build().range(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    all = all.concat(data || []);
+    if (!data || data.length < PAGE) return all;
+    from += PAGE;
+  }
+}
+
+async function memoDownload(){
+  if (!navigator.onLine) throw new Error('받으려면 인터넷이 필요해요');
+  const mods  = await fetchAll(() => sb.from('memo_modules').select('*').eq('is_published', true).order('sort'));
+  const cards = await fetchAll(() => sb.from('memo_cards').select('*').order('module_id').order('sort'));
+  await idbClear('memo_cards');
+  await idbPutMany('memo_cards', cards);
+  await metaSet('memoModules', mods);
+  await metaSet('memoSyncedAt', Date.now());
+  await memoLoad();
+}
+
+/* 다른 기기에서 푼 기록 내려받기 (같은 id는 덮어써서 중복 없음) */
+async function memoPull(){
+  if (!navigator.onLine || !me) return;
+  try {
+    const rows = await fetchAll(() => sb.from('memo_attempts')
+      .select('id,card_id,module_id,correct,created_at').order('created_at'));
+    await idbPutMany('memo_log', rows.map(r => ({ ...r, ts: new Date(r.created_at).getTime() })));
+    memoLog = await idbAll('memo_log');
+  } catch (_) {}
+}
+
+async function memoRecord(card, correct, answer){
+  const row = { id: uuid(), card_id: card.id, module_id: card.module_id, correct,
+    answer: answer || null, created_at: new Date().toISOString() };
+  await idbPut('memo_log', { ...row, ts: Date.now() });
+  memoLog.push({ ...row, ts: Date.now() });
+  await queue('memo', row);          // 로그인·온라인이 되면 자동으로 올라감
+}
+
+function memoStats(){
+  const m = new Map();
+  for (const l of memoLog){
+    const s = m.get(l.card_id) || { ok:0, no:0, last:null };
+    l.correct ? s.ok++ : s.no++;
+    if (!s.last || l.ts > s.last.ts) s.last = l;
+    m.set(l.card_id, s);
+  }
+  return m;
+}
+const isLearned = s => !!(s && s.last && s.last.correct && s.ok >= 2);
+
+/* 안 본 것 → 최근에 틀린 것 → 정답률 낮은 것 순, 같은 순위끼리는 섞기 */
+function memoDeck(cards, size){
+  const st = memoStats();
+  const rank = c => {
+    const s = st.get(c.id);
+    if (!s) return 0;
+    if (!s.last.correct) return 1;
+    return 2 + s.ok / (s.ok + s.no);
+  };
+  return cards.map(c => ({ c, r: rank(c) + Math.random() * 0.01 }))
+    .sort((a, b) => a.r - b.r).slice(0, size).map(x => x.c);
+}
+
+async function renderMemo(){
+  paintTabs();
+  setTabs(true);
+
+  if (!memoMods.length){
+    app.innerHTML = `
+      <h1 class="page">외우기</h1>
+      <p class="lede">용어·조문을 기기에 받아두면 인터넷 없이 외울 수 있어요.</p>
+      <div class="empty" style="text-align:left">
+        <p style="margin:0 0 14px;color:var(--fg)"><b>아직 받은 외우기 자료가 없어요</b></p>
+        <button class="btn" id="mdlBtn">외우기 받기</button>
+      </div>`;
+    document.getElementById('mdlBtn').onclick = runMemoDownload;
+    return;
+  }
+
+  const st = memoStats();
+  app.innerHTML = `
+    <h1 class="page">외우기</h1>
+    <p class="lede">푼 기록은 기기에 먼저 저장되고, 로그인하면 계정으로 올라가요.</p>
+    <div class="mm-list">
+      ${memoMods.map(m => {
+        const cards = memoCards.filter(c => c.module_id === m.id);
+        const learned = cards.filter(c => isLearned(st.get(c.id))).length;
+        return `
+        <div class="mm">
+          <div class="mm-ico">${MEMO_ICON[m.id] || '📒'}</div>
+          <div class="mm-body">
+            <div class="mm-title">${esc(m.title)}
+              ${(m.badges || []).map(b => `<span class="badge ${b === 'NEW' ? 'new' : ''}">${esc(b)}</span>`).join('')}
+            </div>
+            <div class="mm-desc">${esc(m.description || '')}</div>
+            <div class="mm-foot">
+              <span>${esc(m.count_label || '')} ${cards.length}개${learned ? ` · 외움 ${learned}` : ''}</span>
+              <button class="btn sec" data-mod="${esc(m.id)}" ${cards.length ? '' : 'disabled'}>시작하기</button>
+            </div>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+    <div class="dl"><button class="link" id="mdlBtn">외우기 자료 다시 받기</button></div>`;
+
+  app.querySelectorAll('[data-mod]').forEach(b => b.onclick = () => memoPick(b.dataset.mod));
+  document.getElementById('mdlBtn').onclick = runMemoDownload;
+}
+
+async function runMemoDownload(){
+  const b = document.getElementById('mdlBtn');
+  if (b){ b.disabled = true; b.textContent = '받는 중…'; }
+  try { await memoDownload(); await memoPull(); toast(`외우기 ${memoCards.length}개를 받았어요`); }
+  catch (e){ toast(e.message || '받지 못했어요'); }
+  renderMemo();
+}
+
+/* 과목 고르기 → 시작 */
+function memoPick(modId){
+  const mod = memoMods.find(m => m.id === modId);
+  const all = memoCards.filter(c => c.module_id === modId);
+  const subjects = uniq(all.map(c => c.subject));
+  if (memoSel.subject && !subjects.includes(memoSel.subject)) memoSel.subject = '';
+  const pool = all.filter(c => !memoSel.subject || c.subject === memoSel.subject);
+  const st = memoStats();
+  const seen = pool.filter(c => st.has(c.id)).length;
+  const learned = pool.filter(c => isLearned(st.get(c.id))).length;
+
+  app.innerHTML = `
+    <button class="link" id="mBack">← 외우기</button>
+    <h1 class="page">${esc(mod.title)}</h1>
+    <p class="lede">${esc(mod.description || '')}</p>
+    ${subjects.length > 1 ? `
+      <label class="lb2">과목</label>
+      <div class="chips">
+        <button class="chip" data-subj="" aria-pressed="${memoSel.subject === ''}">전체</button>
+        ${subjects.map(s => `<button class="chip" data-subj="${esc(s)}" aria-pressed="${memoSel.subject === s}">${esc(s)}</button>`).join('')}
+      </div>` : ''}
+    <div class="summary">
+      <div class="sum"><b>${pool.length}</b><span>전체</span></div>
+      <div class="sum"><b>${seen}</b><span>풀어 봄</span></div>
+      <div class="sum"><b>${learned}</b><span>외움</span></div>
+    </div>
+    <p class="hint" style="margin:0 0 14px">안 본 것과 틀린 것부터 20개씩 나와요.</p>
+    <button class="btn" id="mGo" ${pool.length ? '' : 'disabled'}>시작하기</button>`;
+
+  document.getElementById('mBack').onclick = renderMemo;
+  app.querySelectorAll('[data-subj]').forEach(b => b.onclick = () => { memoSel.subject = b.dataset.subj; memoPick(modId); });
+  document.getElementById('mGo').onclick = () => playChoseong(memoDeck(pool, 20), () => memoPick(modId));
+}
+
+/* 초성 타자 */
+function playChoseong(deck, onExit){
+  setTabs(false);
+  let idx = 0, score = 0, missed = false, phase = 'type';
+  const log = [];
+
+  app.innerHTML = `
+    <div class="cs-top">
+      <button class="link" id="csQuit">← 그만</button>
+      <span id="csPos"></span>
+      <span><b id="csScore">0</b> 정답</span>
+    </div>
+    <div class="cs-card">
+      <div class="cs-subj" id="csSubj"></div>
+      <div class="cs-prompt" id="csPrompt"></div>
+      <div id="csFire"></div>
+    </div>
+    <form id="csForm" autocomplete="off">
+      <label class="cs-answer" id="csAns">
+        <div class="cs-view" id="csView"></div>
+        <input class="cs-input" id="csIn" autocomplete="off" autocorrect="off" autocapitalize="off"
+          spellcheck="false" enterkeyhint="done" aria-label="정답 입력" />
+      </label>
+    </form>
+    <p class="cs-hint" id="csHint"></p>
+    <div class="cs-actions">
+      <button class="btn sec" id="csSkip" type="button">모르겠어요 <span style="color:var(--sub2);font-weight:400">Tab</span></button>
+      <button class="btn" id="csOk" type="button">확인</button>
+    </div>`;
+
+  const $ = id => document.getElementById(id);
+  const inp = $('csIn'), view = $('csView'), hint = $('csHint'), ans = $('csAns');
+  const card = () => deck[idx];
+
+  function paint(){
+    const c = card();
+    const typed = [...inp.value.replace(/\s/g, '')];
+    const chars = [...c.answer];
+    const core = chars.filter(ch => !isAuto(ch));
+    view.className = 'cs-view' + (phase === 'ok' ? ' ok' : phase === 'reveal' ? ' reveal' : '');
+
+    if (phase !== 'type'){ view.textContent = c.answer; return; }
+
+    let html = '', k = 0;
+    if (!typed.length) html += '<span class="caret"></span>';
+    for (const ch of chars){
+      if (isAuto(ch)){ html += `<span class="a">${ch === ' ' ? '&nbsp;' : esc(ch)}</span>`; continue; }
+      if (k < typed.length){
+        const t = typed[k];
+        const last = k === typed.length - 1;
+        // 마지막 글자는 아직 조합 중일 수 있으니(예: '일상'을 치다 생기는 '읈') 자모 단위로 앞부분만 본다
+        const ok = last ? jamo(core.slice(k).join('')).startsWith(jamo(t))
+                        : t.toLowerCase() === ch.toLowerCase();
+        html += `<span class="${ok ? '' : 'x'}">${esc(t)}</span>` + (last ? '<span class="caret"></span>' : '');
+      } else {
+        html += `<span class="g">${isSyl(ch) ? choOf(ch) : /[a-z0-9]/i.test(ch) ? '_' : esc(ch)}</span>`;
+      }
+      k++;
+    }
+    for (; k < typed.length; k++) html += `<span class="x">${esc(typed[k])}</span>`;   // 정답보다 길게 친 부분
+    view.innerHTML = html;
+  }
+
+  function load(){
+    const c = card();
+    phase = 'type'; missed = false;
+    inp.value = ''; inp.readOnly = false;
+    $('csPos').textContent = `${idx + 1} / ${deck.length}`;
+    $('csSubj').textContent = c.subject || '';
+    $('csPrompt').textContent = c.prompt;
+    const yrs = (c.meta && c.meta.years) || [];
+    $('csFire').innerHTML = yrs.length
+      ? `<span class="cs-fire">🔥 ${esc(yrs[yrs.length - 1])} 출제${c.meta.count10 ? ` · 최근 10년 ${esc(c.meta.count10)}번` : ''}</span>` : '';
+    hint.className = 'cs-hint'; hint.textContent = '초성을 보고 용어를 쳐요';
+    $('csSkip').style.display = ''; $('csOk').textContent = '확인';
+    paint();
+  }
+
+  const isRight = v => [card().answer, ...(card().accept || [])].some(a => memoNorm(a) === memoNorm(v));
+
+  async function submit(){
+    if (phase !== 'type') return next();
+    const v = inp.value;
+    if (!memoNorm(v)) return;
+    if (isRight(v)){
+      phase = 'ok';
+      if (!missed) { score++; $('csScore').textContent = score; }
+      log.push({ c: card(), ok: !missed });
+      await memoRecord(card(), !missed, v);
+      hint.className = 'cs-hint ok'; hint.textContent = missed ? '맞혔어요. 다음에 다시 나와요' : '정답!';
+      paint();
+      setTimeout(() => { if (phase === 'ok') next(); }, missed ? 1100 : 650);
+    } else {
+      missed = true;
+      hint.className = 'cs-hint bad'; hint.textContent = '아니에요. 다시 쳐 보거나 모르겠어요를 눌러요';
+      view.classList.remove('shake'); void view.offsetWidth; view.classList.add('shake');
+    }
+  }
+
+  async function reveal(){
+    if (phase !== 'type') return;
+    phase = 'reveal';
+    log.push({ c: card(), ok: false });
+    await memoRecord(card(), false, inp.value || null);
+    inp.readOnly = true;
+    hint.className = 'cs-hint bad'; hint.textContent = '정답을 확인하고 다음으로 넘어가요';
+    $('csSkip').style.display = 'none'; $('csOk').textContent = '다음';
+    paint();
+  }
+
+  function next(){
+    idx++;
+    if (idx >= deck.length) return finish();
+    load();
+  }
+
+  function finish(){
+    setTabs(true);
+    const wrong = log.filter(l => !l.ok).map(l => l.c);
+    const pct = Math.round(score / Math.max(log.length, 1) * 100);
+    app.innerHTML = `
+      <div class="result-big">
+        <div class="score">${pct}%</div>
+        <p style="color:var(--sub);margin:6px 0 0">${log.length}개 중 ${score}개 바로 맞힘</p>
+        <div class="row-actions" style="justify-content:center;margin-top:20px">
+          ${wrong.length ? '<button class="btn" id="csAgain">틀린 것만 다시</button>' : ''}
+          <button class="btn sec" id="csDone">끝내기</button>
+        </div>
+      </div>
+      ${wrong.length ? `<h3 class="sec-h">다시 볼 용어</h3>${wrong.map(c => `
+        <div class="note"><div class="meta"><span class="pill">${esc(c.subject || '')}</span></div>
+          <div class="q">${esc(c.answer)}</div>
+          <div style="color:var(--sub);font-size:13.5px;margin-top:4px">${esc(c.prompt)}</div></div>`).join('')}` : ''}`;
+    $('csDone').onclick = onExit;
+    const again = $('csAgain');
+    if (again) again.onclick = () => playChoseong(wrong.sort(() => Math.random() - .5), onExit);
+  }
+
+  inp.addEventListener('input', () => { if (phase === 'type') paint(); });
+  inp.addEventListener('focus', () => ans.classList.add('focus'));
+  inp.addEventListener('blur',  () => ans.classList.remove('focus'));
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Tab'){ e.preventDefault(); reveal(); }
+  });
+  $('csForm').onsubmit = e => { e.preventDefault(); submit(); };
+  // 버튼을 눌러도 입력칸의 포커스(=키보드)가 유지되게
+  ['csSkip', 'csOk'].forEach(id => $(id).addEventListener('pointerdown', e => e.preventDefault()));
+  $('csSkip').onclick = reveal;
+  $('csOk').onclick = submit;
+  $('csQuit').onclick = () => { setTabs(true); onExit(); };
+
+  load();
+  inp.focus();
 }
 
 boot();
