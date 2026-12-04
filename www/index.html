@@ -1400,7 +1400,7 @@ let memoMods = [];      // 외우기 종류 목록 (초성 타자 등)
 let memoCards = [];     // 전체 카드
 let memoLog = [];       // 내가 푼 기록 (로그인 전에도 쌓임)
 let memoSel = { subject:'' };
-const MEMO_ICON = { choseong:'⌨️', cloze:'📝', eng_word:'🔤', class_num:'🔢', marc_tag:'🏷️', who:'🧑‍🏫' };
+const MEMO_ICON = { choseong:'⌨️', cloze:'📝', eng_word:'🔤', class_num:'🔢', marc_tag:'🏷️', who:'🧑‍🏫', ref_src:'📚' };
 /* 종류별 안내 문구와 입력 방식 */
 const MEMO_MODE = {
   class_num: { hint:'자릿수를 보고 분류기호를 쳐요', numeric:true },
@@ -1408,6 +1408,7 @@ const MEMO_MODE = {
   who:       { hint:'초성을 보고 학자 이름을 쳐요' },
   cloze:     { hint:'빈칸에 들어갈 말을 초성을 보고 쳐요' },
   choseong:  { hint:'초성을 보고 용어를 쳐요' },
+  ref_src:   { hint:'단어 첫 글자를 보고 정보원 이름을 영문으로 쳐요' },
 };
 
 /* 문장 빈칸: {{ }} 하나마다 문제 하나로 펼친다. 나머지 빈칸은 채워서 보여준다 */
@@ -1444,8 +1445,8 @@ function jamo(str){
   }
   return out;
 }
-const isAuto = ch => /[\s·ㆍ\-()\/,.]/.test(ch);           // 띄어쓰기·가운뎃점 등은 자동으로 채움
-const memoNorm = s => String(s || '').replace(/[\s·ㆍ\-()\/,.]/g, '').toLowerCase();
+const isAuto = ch => /[\s·ㆍ\-()\/,.'&]/.test(ch);           // 띄어쓰기·가운뎃점 등은 자동으로 채움
+const memoNorm = s => String(s || '').replace(/[\s·ㆍ\-()\/,.'&]/g, '').toLowerCase();
 
 async function memoLoad(){
   memoCards = await idbAll('memo_cards');
@@ -1655,9 +1656,12 @@ function playChoseong(deck, onExit, opts = MEMO_MODE.choseong){
 
     if (phase !== 'type'){ view.textContent = c.answer; return; }
 
-    let html = '', k = 0;
+    let html = '', k = 0, prev = '';
     if (!typed.length) html += '<span class="caret"></span>';
     for (const ch of chars){
+      // 영문은 초성이 없으니 단어 첫 글자를 보여준다 (ScienceON → S________). 숫자는 계속 가린다
+      const wordHead = /[a-z]/i.test(ch) && !/[a-z0-9']/i.test(prev);
+      prev = ch;
       if (isAuto(ch)){ html += `<span class="a">${ch === ' ' ? '&nbsp;' : esc(ch)}</span>`; continue; }
       if (k < typed.length){
         const t = typed[k];
@@ -1667,7 +1671,7 @@ function playChoseong(deck, onExit, opts = MEMO_MODE.choseong){
                         : t.toLowerCase() === ch.toLowerCase();
         html += `<span class="${ok ? '' : 'x'}">${esc(t)}</span>` + (last ? '<span class="caret"></span>' : '');
       } else {
-        html += `<span class="g">${isSyl(ch) ? choOf(ch) : /[a-z0-9]/i.test(ch) ? '_' : esc(ch)}</span>`;
+        html += `<span class="g">${isSyl(ch) ? choOf(ch) : wordHead ? esc(ch) : /[a-z0-9]/i.test(ch) ? '_' : esc(ch)}</span>`;
       }
       k++;
     }
