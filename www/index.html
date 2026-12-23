@@ -371,10 +371,14 @@ function paintStatus(){
     : (pending ? `동기화 대기 ${pending}건` : (me ? '동기화됨' : '로그인 안 됨'));
 }
 
+/* 원본 사이트는 과목을 영문 이름으로 구분한다. 이 값이 맞아야 그쪽 오답노트·라이브러리에 보인다 */
+const SUBJECT_SLUG = { '정보봉사개론':'info-service', '자료조직개론':'cataloging' };
+
 /* 대기열 한 건 올리기. 성공(또는 버려도 되는 기록)이면 null, 실패면 error를 돌려준다 */
 async function pushItem(item){
   if (item.op === 'attempt'){
-    return (await sb.from('attempts').insert({ ...item.payload, user_id: me.id })).error;
+    return (await sb.from('attempts').insert({ ...item.payload,
+      subject_slug: SUBJECT_SLUG[item.payload.subject_slug] || item.payload.subject_slug, user_id: me.id })).error;
   }
   if (item.op === 'memo' || item.op === 'qlog'){
     const { error } = await sb.from(item.op === 'memo' ? 'memo_attempts' : 'question_attempts')
@@ -386,7 +390,8 @@ async function pushItem(item){
     const { error } = await sb.from('wrong_notes').delete().eq('id', item.payload.id);
     return error && error.code === 'PGRST116' ? null : error;
   }
-  const row = { ...item.payload, user_id: me.id };
+  const row = { ...item.payload, user_id: me.id,
+    subject_slug: item.payload.subject_slug || SUBJECT_SLUG[item.payload.subject] || null };
   const { error } = await sb.from('wrong_notes').upsert(row, { onConflict:'id' });
   // 원본 문제가 서버에서 지워졌으면 연결만 끊고 오답 내용은 그대로 올린다
   if (error && error.code === '23503' && /question_id/.test(error.message + (error.details || ''))){
@@ -1148,12 +1153,17 @@ function qStats(){
     if (!s.last || l.ts >= s.last.ts) s.last = l;
     m.set(l.question_id, s);
   }
+  // 문항별 기록이 생기기 전에 틀린 문제: 오답노트에 있으면 모르는 문제(잡은 오답이면 아는 문제)로 본다
+  for (const n of notes){
+    if (n.question_id && !m.has(n.question_id)) m.set(n.question_id, { n:0, ok:0, last:{ correct: !!n.mastered } });
+  }
   return m;
 }
 /* 마지막에 맞혔으면 아는 문제, 틀렸으면 모르는 문제 */
 const statusOf = s => !s ? 'new' : s.last.correct ? 'ok' : 'no';
 const rateOf = s => Math.round(s.ok / s.n * 100);
 const statPills = s => !s ? '<span class="pill st">미학습</span>' :
+  !s.n ? `<span class="pill st ${s.last.correct ? 'ok' : 'bad'}">오답노트</span>` :
   `<span class="pill st">${s.n}회독</span><span class="pill st ${s.last.correct ? 'ok' : 'bad'}">정답률 ${rateOf(s)}%</span>`;
 
 function countStatus(list, st){
@@ -1186,7 +1196,7 @@ function renderStats(){
   const exams = uniq(mine.map(q => q.exam)).reverse();
   app.innerHTML = `
     <h1 class="page">현황</h1>
-    <p class="lede">마지막에 맞혔으면 아는 문제, 틀렸으면 모르는 문제예요.</p>
+    <p class="lede">마지막에 맞혔으면 아는 문제, 틀렸으면 모르는 문제예요. 예전 기록은 오답노트를 기준으로 표시해요.</p>
     <div class="chips">${subjects.map(s =>
       `<button class="chip" data-s="${esc(s)}" aria-pressed="${s === statSel.subject}">${esc(s)}</button>`).join('')}</div>
     <div class="note" style="margin-bottom:16px"><div class="st-top"><b>전체</b><span>문제 ${mine.length}</span></div>${statBar(countStatus(mine, st))}</div>
@@ -1209,7 +1219,7 @@ function renderStatList(){
     if (statSel.status && statusOf(s) !== statSel.status) return false;
     if (statSel.rounds && (statSel.rounds === '3' ? n < 3 : n !== Number(statSel.rounds))) return false;
     if (statSel.rate){
-      if (!s) return false;
+      if (!s || !s.n) return false;
       const r = rateOf(s);
       if (statSel.rate === 'low' ? r >= 50 : statSel.rate === 'mid' ? (r < 50 || r === 100) : r !== 100) return false;
     }
