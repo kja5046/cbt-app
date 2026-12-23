@@ -41,7 +41,7 @@
   .top-in .spacer{flex:1}
   .ghost{background:transparent;border:1px solid #3a3a3a;color:#e8e8e8;padding:6px 11px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:13.5px}
   .ghost:hover{background:#262626}
-  .status{font-size:12px;padding:4px 10px;border-radius:999px;background:#2e2e2e;color:#cfcfcf;display:flex;align-items:center;gap:6px}
+  .status{border:none;cursor:pointer;font-size:12px;padding:4px 10px;border-radius:999px;background:#2e2e2e;color:#cfcfcf;display:flex;align-items:center;gap:6px}
   .status .dot{width:7px;height:7px;border-radius:50%;background:#58c47a}
   .status.off .dot{background:#d4a017}
   .status.pending .dot{background:#e07a5f}
@@ -234,7 +234,7 @@
   <div class="top-in">
     <div class="brand">🍅 문제 CBT</div>
     <div class="spacer"></div>
-    <span class="status" id="status"><span class="dot"></span><span id="statusText">확인 중</span></span>
+    <button class="status" id="status" title="계정 연결"><span class="dot"></span><span id="statusText">확인 중</span></button>
     <a class="ghost" id="backLink" href="../">원본 사이트</a>
   </div>
 </header>
@@ -283,6 +283,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
       const r = Math.random()*16|0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
     }));
 
+let signedIn = false;   // 이번 실행에서 실제 세션을 확인했는지
 let me = null;          // 로그인 사용자 (오프라인이면 캐시된 값)
 let notes = [];         // 화면에 쓰는 전체 목록
 let pending = 0;        // 동기화 대기 건수
@@ -357,6 +358,7 @@ async function queue(op, payload){
 async function refreshPending(){
   const box = await idbAll('outbox');
   pending = box.length;
+  if (box.length) lastSeq = Math.max(lastSeq, ...box.map(b => b.seq));
   paintStatus();
   return pending;
 }
@@ -369,47 +371,64 @@ function paintStatus(){
     : (pending ? `동기화 대기 ${pending}건` : (me ? '동기화됨' : '로그인 안 됨'));
 }
 
+/* 대기열 한 건 올리기. 성공(또는 버려도 되는 기록)이면 null, 실패면 error를 돌려준다 */
+async function pushItem(item){
+  if (item.op === 'attempt'){
+    return (await sb.from('attempts').insert({ ...item.payload, user_id: me.id })).error;
+  }
+  if (item.op === 'memo' || item.op === 'qlog'){
+    const { error } = await sb.from(item.op === 'memo' ? 'memo_attempts' : 'question_attempts')
+      .upsert({ ...item.payload, user_id: me.id }, { onConflict:'id', ignoreDuplicates:true });
+    // 서버에서 카드·문제가 지워졌으면(외래키 오류) 그 기록은 버린다
+    return error && error.code === '23503' ? null : error;
+  }
+  if (item.op === 'delete'){
+    const { error } = await sb.from('wrong_notes').delete().eq('id', item.payload.id);
+    return error && error.code === 'PGRST116' ? null : error;
+  }
+  const row = { ...item.payload, user_id: me.id };
+  const { error } = await sb.from('wrong_notes').upsert(row, { onConflict:'id' });
+  // 원본 문제가 서버에서 지워졌으면 연결만 끊고 오답 내용은 그대로 올린다
+  if (error && error.code === '23503' && /question_id/.test(error.message + (error.details || ''))){
+    return (await sb.from('wrong_notes').upsert({ ...row, question_id:null }, { onConflict:'id' })).error;
+  }
+  return error;
+}
+
 let flushing = false;
+let syncError = '';
+let lastSeq = 0;
 async function flush(){
   if (flushing || !navigator.onLine) return;
-  if (!me) { await resolveUser(); if (!me) return; }
   flushing = true;
+  syncError = '';
   try {
+    await resolveUser();
+    if (!me || !signedIn) return;
     const box = (await idbAll('outbox')).sort((a,b) => a.seq - b.seq);
+    lastSeq = box.length ? box[box.length - 1].seq : 0;
+    const stuck = new Set();         // 실패한 기록은 남겨두고 다음 기록으로 넘어간다
     for (const item of box){
-      if (item.op === 'attempt'){
-        const { error } = await sb.from('attempts').insert({ ...item.payload, user_id: me.id });
-        if (error) throw error;
-      } else if (item.op === 'memo'){
-        const { error } = await sb.from('memo_attempts')
-          .upsert({ ...item.payload, user_id: me.id }, { onConflict:'id', ignoreDuplicates:true });
-        // 서버에서 카드가 지워졌으면(외래키 오류) 그 기록은 버리고 다음으로 넘어간다
-        if (error && error.code !== '23503') throw error;
-      } else if (item.op === 'qlog'){
-        const { error } = await sb.from('question_attempts')
-          .upsert({ ...item.payload, user_id: me.id }, { onConflict:'id', ignoreDuplicates:true });
-        // 서버에 표가 아직 없으면 대기열에 남겨두고, 다른 기록의 동기화는 막지 않는다
-        if (error && (error.code === 'PGRST205' || error.code === '42P01')) continue;
-        if (error && error.code !== '23503') throw error;
-      } else if (item.op === 'delete'){
-        const { error } = await sb.from('wrong_notes').delete().eq('id', item.payload.id);
-        if (error && error.code !== 'PGRST116') throw error;
-      } else {
-        const row = { ...item.payload, user_id: me.id };
-        const { error } = await sb.from('wrong_notes').upsert(row, { onConflict:'id' });
-        if (error) throw error;
+      if (item.payload.id && stuck.has(item.payload.id)) continue;   // 같은 오답의 순서는 지킨다
+      const error = await pushItem(item);
+      if (error){
+        const msg = error.message || '알 수 없는 오류';
+        if (!navigator.onLine || !error.code) { syncError = '연결이 끊겼어요'; break; }  // 네트워크 문제면 멈춘다
+        syncError = msg;
+        if (/^PGRST30/.test(error.code)) break;                                          // 로그인 만료
+        if (item.payload.id) stuck.add(item.payload.id);
+        continue;
       }
       await idbDel('outbox', item.seq);
+      if (--pending % 5 === 0) paintStatus();
     }
-    await refreshPending();
   } catch (e){
-    // 네트워크 끊김이면 조용히 다음 기회에. 권한/검증 오류만 알림.
-    if (navigator.onLine && e && e.message && !/fetch|network|Failed/i.test(e.message)){
-      toast('동기화 실패: ' + e.message);
-    }
+    syncError = (e && e.message) || '동기화하지 못했어요';
   } finally {
     flushing = false;
-    paintStatus();
+    const before = lastSeq;
+    await refreshPending();
+    if (before && lastSeq > before && me && signedIn && !syncError) flush();   // 올리는 사이 새로 쌓인 기록
   }
 }
 
@@ -430,17 +449,124 @@ async function pull(){
 
 async function resolveUser(){
   try {
-    const { data } = await sb.auth.getSession();
+    const { data, error: authError } = await sb.auth.getSession();
     if (data && data.session && data.session.user){
+      const isNew = !signedIn || !me || me.id !== data.session.user.id;
       me = { id: data.session.user.id, email: data.session.user.email };
-      await metaSet('user', me);
-      sb.from('users').upsert({ id: me.id, email: me.email }, { onConflict:'id' }).then(() => {});
+      signedIn = true;
+      if (isNew){
+        await metaSet('user', me);
+        // 오답은 users 행이 있어야 올라가므로 끝날 때까지 기다린다
+        const { error } = await sb.from('users').upsert({ id: me.id, email: me.email }, { onConflict:'id' });
+        if (error) signedIn = false;
+      }
+      return me;
+    }
+    if (navigator.onLine && !authError){       // 온라인인데 세션이 없으면 정말로 로그아웃된 상태
+      me = null; signedIn = false;
+      await metaSet('user', null);
       return me;
     }
   } catch (_) { /* 오프라인이면 세션 조회가 실패할 수 있음 */ }
   if (!me) me = (await metaGet('user')) || null;
   return me;
 }
+
+/* ─────────────── 계정 연결 (원본 사이트와 같은 동기화 코드 방식) ─────────────── */
+async function callAuth(fn, body){
+  let res;
+  try {
+    res = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json', apikey:SUPABASE_KEY, Authorization:`Bearer ${SUPABASE_KEY}` },
+      body: JSON.stringify(body),
+    });
+  } catch (_) { throw new Error('인터넷 연결을 확인해 주세요'); }
+  if (res.status === 404) throw new Error('그 코드를 찾을 수 없어요');
+  if (!res.ok) throw new Error(`연결하지 못했어요 (${res.status})`);
+  const p = await res.json();
+  const { error } = p.token_hash
+    ? await sb.auth.verifyOtp({ token_hash: p.token_hash, type:'magiclink' })
+    : await sb.auth.signInWithPassword({ email: p.email, password: p.password });
+  if (error) throw new Error('로그인하지 못했어요: ' + error.message);
+}
+function linkByCode(raw){
+  const code = raw.replace(/[\s-]/g, '').toUpperCase();
+  if (!/^[A-Z0-9]{6,12}$/.test(code)) throw new Error('코드는 영문·숫자 8자리예요');
+  return callAuth('link-device', { sync_code: code });
+}
+function startNewAccount(){
+  let key = localStorage.getItem('cbt_session_id');
+  if (!key){ key = uuid(); localStorage.setItem('cbt_session_id', key); }
+  return callAuth('guest-auth', { device_key: key });
+}
+async function mySyncCode(){
+  const { data } = await sb.from('users').select('sync_code').eq('id', me.id).maybeSingle();
+  return data && data.sync_code;
+}
+async function syncAll(){
+  await flush();
+  if (await pull()) { if (!tabsEl.classList.contains('hidden')) await renderApp(); }
+  await memoPull();
+  await qPull();
+}
+
+async function openAccount(){
+  if (document.getElementById('acc')) return;
+  const scrim = document.createElement('div');
+  scrim.className = 'scrim';
+  document.body.appendChild(scrim);
+  const close = () => scrim.remove();
+  scrim.onclick = e => { if (e.target === scrim) close(); };
+  const linked = !!me;
+  const waiting = pending ? `<p class="hint" style="margin:0 0 4px">이 기기에 못 올린 기록 ${pending}건이 있어요. 연결하면 그 계정으로 올라갑니다.</p>` : '';
+  const codeForm = `<label class="lb" for="accCode">동기화 코드</label>
+    <input id="accCode" placeholder="예: A1B2C3D4" autocomplete="off" autocapitalize="characters" maxlength="14" />
+    <p class="hint">원본 사이트 → 오답노트 화면에 있는 8자리 코드예요.</p>`;
+  scrim.innerHTML = `<div class="modal" id="acc" role="dialog" aria-modal="true" aria-label="계정 연결">
+    <h3>${linked ? '계정 연결됨' : '계정 연결'}</h3>
+    ${linked ? `<p class="hint" style="margin:0 0 4px">다른 기기에서 이 코드를 넣으면 같은 기록을 볼 수 있어요. 비밀번호처럼 나만 알고 있어야 해요.</p>
+      <div class="block" id="accMine" style="font-size:22px;font-weight:700;letter-spacing:.12em;text-align:center;user-select:all">········</div>
+      <p class="hint">${pending ? `못 올린 기록 ${pending}건${syncError ? ' · ' + esc(syncError) : ''}` : '모든 기록이 올라가 있어요'}</p>`
+      : waiting + codeForm}
+    <p class="hint" id="accMsg" role="status" style="color:var(--bad)"></p>
+    <div class="modal-foot">
+      <button class="btn sec" id="accClose">닫기</button>
+      ${linked ? '<button class="btn" id="accSync">지금 동기화</button>'
+        : '<button class="btn sec" id="accNew">코드 없이 새로 시작</button><button class="btn" id="accLink">연결하기</button>'}
+    </div></div>`;
+  const $ = id => scrim.querySelector('#' + id);
+  $('accClose').onclick = close;
+  const run = async fn => {
+    scrim.querySelectorAll('button').forEach(b => b.disabled = true);
+    $('accMsg').textContent = '';
+    try {
+      await fn();
+      await resolveUser();
+      if (!me || !signedIn) throw new Error('로그인 상태를 확인하지 못했어요. 다시 시도해 주세요.');
+      $('accMsg').style.color = 'var(--sub)';
+      $('accMsg').textContent = '기록을 올리는 중…';
+      await syncAll();
+      close();
+      toast(pending ? `${pending}건은 아직 못 올렸어요: ${syncError}` : '연결했고, 기록을 모두 올렸어요');
+    } catch (e){
+      scrim.querySelectorAll('button').forEach(b => b.disabled = false);
+      $('accMsg').style.color = 'var(--bad)';
+      $('accMsg').textContent = e.message;
+    }
+  };
+  if (linked){
+    $('accSync').onclick = () => run(async () => {});
+    const code = await mySyncCode().catch(() => null);
+    if ($('accMine')) $('accMine').textContent = code || '인터넷 연결 후 보여요';
+  } else {
+    $('accLink').onclick = () => run(() => linkByCode($('accCode').value));
+    $('accNew').onclick = () => {
+      if (confirm('원본 사이트의 기록과는 따로 새 계정을 만들까요? 기존 기록과 합치려면 취소하고 코드를 넣어주세요.')) run(startNewAccount);
+    };
+  }
+}
+statusEl.onclick = openAccount;
 
 /* ─────────────── 부팅 ─────────────── */
 async function boot(){
@@ -464,10 +590,10 @@ async function boot(){
 window.addEventListener('online',  async () => { paintStatus(); await resolveUser(); await flush(); if (await pull()) await renderApp(); await memoPull(); await qPull(); });
 window.addEventListener('offline', paintStatus);
 
-/* 앱(APK)으로 감싸 돌릴 때는 상대경로 '../'가 갈 곳이 없으므로 웹사이트를 새 창으로 연다 */
+/* 앱(APK)이나 GitHub Pages에서 돌릴 때는 상대경로 '../'가 갈 곳이 없으므로 웹사이트를 새 창으로 연다 */
 const SITE_URL = 'https://questions-blond-six.vercel.app/';
 (() => {
-  const inApp = !/^https?:$/.test(location.protocol) || /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  const inApp = !/^https?:$/.test(location.protocol) || /^(localhost|127\.0\.0\.1)$|\.github\.io$/.test(location.hostname);
   if (inApp){
     const a = document.getElementById('backLink');
     a.href = SITE_URL; a.target = '_blank'; a.rel = 'noopener';
@@ -1149,10 +1275,10 @@ function renderList(){
     <p class="lede">오프라인에서도 그대로 쓸 수 있어요. 기록은 기기에 먼저 저장되고, 인터넷이 돌아오면 알아서 올라갑니다.</p>
 
     ${!me ? `<div class="banner warn">
-      <span>아직 로그인 전이라 이 기기에만 저장됩니다. 문제풀이 앱에서 로그인하면 그때부터 계정으로 올라가요.</span>
-      <button id="recheck">다시 확인</button></div>` : ''}
+      <span>아직 로그인 전이라 이 기기에만 저장됩니다. 계정을 연결하면 지금까지 쌓인 기록도 함께 올라가요.</span>
+      <button id="recheck">계정 연결</button></div>` : ''}
     ${pending ? `<div class="banner warn">
-      <span>서버에 못 올린 기록이 ${pending}건 있어요.</span>
+      <span>서버에 못 올린 기록이 ${pending}건 있어요.${me && syncError ? ' (' + esc(syncError) + ')' : ''}</span>
       <button id="syncNow">지금 동기화</button></div>` : ''}
 
     <div class="summary">
@@ -1190,8 +1316,8 @@ function renderList(){
   const byId = id => document.getElementById(id);
   byId('addBtn').onclick = () => openEditor(null);
   byId('reviewBtn').onclick = () => startReview(visible());
-  if (byId('recheck')) byId('recheck').onclick = async () => { await resolveUser(); await flush(); if (await pull()) renderList(); else renderList(); };
-  if (byId('syncNow')) byId('syncNow').onclick = async () => { await flush(); if (await pull()) renderList(); else renderList(); };
+  if (byId('recheck')) byId('recheck').onclick = openAccount;
+  if (byId('syncNow')) byId('syncNow').onclick = async () => { if (!me) return openAccount(); await flush(); if (syncError) toast('아직 못 올렸어요: ' + syncError); if (await pull()) renderList(); else renderList(); };
 
   byId('q').oninput = e => {
     filter.q = e.target.value;
