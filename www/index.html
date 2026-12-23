@@ -154,6 +154,27 @@
   .rec-score span{display:block;font-size:11px;font-weight:500;color:var(--sub2);text-align:right}
   .rec-score.ok{color:var(--ok)} .rec-score.bad{color:var(--bad)}
 
+  /* ── 현황 ── */
+  .st-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+  .st-card{display:block;width:100%;text-align:left;border:1px solid var(--border);border-radius:var(--radius);background:#fff;padding:14px 16px;cursor:pointer}
+  .st-card:hover{box-shadow:var(--shadow)}
+  .st-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .st-top b{font-size:16px}
+  .st-top span{font-size:12.5px;color:var(--sub);white-space:nowrap}
+  .st-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:#ececec;margin:12px 0 8px}
+  .st-bar i{display:block;height:100%}
+  .st-bar .no,.st-key .no i{background:#ef6a62}
+  .st-bar .ok,.st-key .ok i{background:#2bb8a3}
+  .st-key{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12.5px;color:var(--sub)}
+  .st-key span{white-space:nowrap}
+  .st-key i{display:inline-block;width:10px;height:7px;border-radius:4px;background:#d6d6d6;margin-right:5px;vertical-align:1px}
+  .st-key b{color:var(--fg)}
+  .st-sel{border:1px solid var(--border);border-radius:999px;background:#fff;padding:5px 10px;font-size:13px;color:var(--sub)}
+  .pill.st{background:#fff;border:1px solid var(--border)}
+  .pill.st.ok{border-color:var(--ok);color:var(--ok)} .pill.st.bad{border-color:var(--bad);color:var(--bad)}
+  .note details{margin-top:10px}
+  .note summary{cursor:pointer;font-size:13px;color:var(--sub);padding:4px 0}
+
   /* ── 외우기 ── */
   .mm-list{border:1px solid var(--border);border-radius:16px;overflow:hidden}
   .mm{display:flex;gap:14px;padding:18px 16px;border-bottom:1px solid var(--border);background:#fff}
@@ -220,6 +241,7 @@
 
 <nav class="tabs" id="tabs">
   <button data-view="quiz" aria-pressed="true">문제풀이</button>
+  <button data-view="stats" aria-pressed="false">현황</button>
   <button data-view="notes" aria-pressed="false">오답노트</button>
   <button data-view="memo" aria-pressed="false">외우기</button>
 </nav>
@@ -265,7 +287,7 @@ let me = null;          // 로그인 사용자 (오프라인이면 캐시된 값
 let notes = [];         // 화면에 쓰는 전체 목록
 let pending = 0;        // 동기화 대기 건수
 let filter = { q:'', subject:'', cause:'', status:'todo' };
-let view = 'quiz';                 // 'quiz' | 'notes' | 'memo'
+let view = 'quiz';                 // 'quiz' | 'stats' | 'notes' | 'memo'
 const tabsEl = document.getElementById('tabs');
 
 function paintTabs(){
@@ -274,8 +296,8 @@ function paintTabs(){
     b.setAttribute('aria-pressed', b.dataset.view === view ? 'true' : 'false'));
 }
 function setTabs(show){ tabsEl.classList.toggle('hidden', !show); }
-function go(next){ view = next; renderApp(); }
-function renderApp(){ return view === 'quiz' ? renderQuiz() : view === 'memo' ? renderMemo() : renderList(); }
+function go(next){ view = next; if (next === 'stats') statSel.exam = null; renderApp(); }
+function renderApp(){ return view === 'quiz' ? renderQuiz() : view === 'stats' ? renderStats() : view === 'memo' ? renderMemo() : renderList(); }
 tabsEl.querySelectorAll('[data-view]').forEach(b => b.onclick = () => go(b.dataset.view));
 let toastTimer = null;
 
@@ -289,7 +311,7 @@ function toast(msg){
 }
 
 /* ─────────────── IndexedDB ─────────────── */
-const DB_NAME = 'wrong-notes', DB_VER = 3;
+const DB_NAME = 'wrong-notes', DB_VER = 4;
 let _db = null;
 function db(){
   if (_db) return Promise.resolve(_db);
@@ -303,8 +325,9 @@ function db(){
       if (!d.objectStoreNames.contains('questions')) d.createObjectStore('questions', { keyPath:'id' });
       if (!d.objectStoreNames.contains('memo_cards')) d.createObjectStore('memo_cards', { keyPath:'id' });
       if (!d.objectStoreNames.contains('memo_log'))   d.createObjectStore('memo_log',   { keyPath:'id' });
+      if (!d.objectStoreNames.contains('q_log'))      d.createObjectStore('q_log',      { keyPath:'id' });
     };
-    req.onsuccess = () => { _db = req.result; res(_db); };
+    req.onsuccess = () => { _db = req.result; _db.onversionchange = () => { _db.close(); _db = null; }; res(_db); };
     req.onerror = () => rej(req.error);
   });
 }
@@ -361,6 +384,12 @@ async function flush(){
         const { error } = await sb.from('memo_attempts')
           .upsert({ ...item.payload, user_id: me.id }, { onConflict:'id', ignoreDuplicates:true });
         // 서버에서 카드가 지워졌으면(외래키 오류) 그 기록은 버리고 다음으로 넘어간다
+        if (error && error.code !== '23503') throw error;
+      } else if (item.op === 'qlog'){
+        const { error } = await sb.from('question_attempts')
+          .upsert({ ...item.payload, user_id: me.id }, { onConflict:'id', ignoreDuplicates:true });
+        // 서버에 표가 아직 없으면 대기열에 남겨두고, 다른 기록의 동기화는 막지 않는다
+        if (error && (error.code === 'PGRST205' || error.code === '42P01')) continue;
         if (error && error.code !== '23503') throw error;
       } else if (item.op === 'delete'){
         const { error } = await sb.from('wrong_notes').delete().eq('id', item.payload.id);
@@ -428,10 +457,11 @@ async function boot(){
     await flush();
     if (await pull()) await renderApp();
     await memoPull();
+    await qPull();
   }
 }
 
-window.addEventListener('online',  async () => { paintStatus(); await resolveUser(); await flush(); if (await pull()) await renderApp(); await memoPull(); });
+window.addEventListener('online',  async () => { paintStatus(); await resolveUser(); await flush(); if (await pull()) await renderApp(); await memoPull(); await qPull(); });
 window.addEventListener('offline', paintStatus);
 
 /* 앱(APK)으로 감싸 돌릴 때는 상대경로 '../'가 갈 곳이 없으므로 웹사이트를 새 창으로 연다 */
@@ -463,6 +493,8 @@ if ('serviceWorker' in navigator){
 
 let questions = [];
 let qmeta = null;
+let qLog = [];          // 문항별 풀이 기록 (회독·정답률의 근거)
+let statSel = { subject:'', exam:null, status:'', rounds:'', rate:'' };
 let quizSel = { subject:'', exam:'', category:'', mode:'study', size:0, shuffle:false, find:'', showGrid:false };
 
 const blobToDataURL = blob => new Promise((res, rej) => {
@@ -475,6 +507,7 @@ const blobToDataURL = blob => new Promise((res, rej) => {
 async function loadQuestions(){
   questions = await idbAll('questions');
   qmeta = await metaGet('questionsMeta');
+  qLog = await idbAll('q_log');
 }
 
 async function downloadQuestions(onStep){
@@ -754,6 +787,7 @@ function startQuiz(list, mode, label, startAt = 0){
       <div class="note" style="border:none;padding:0">
         <div class="meta">${[q.subject,q.exam,q.category,q.question_number && q.question_number+'번']
           .filter(Boolean).map(s=>`<span class="pill">${esc(s)}</span>`).join('')}</div>
+        <div class="meta">${statPills(qStats().get(q.id))}</div>
         <div class="q" style="font-size:16.5px">${esc(q.content)}</div>
         ${q.image_url ? `<img class="qimg" src="${esc(q.image_url)}" alt="문제 이미지" />` : ''}
         <div style="margin-top:16px" id="opts">
@@ -768,7 +802,10 @@ function startQuiz(list, mode, label, startAt = 0){
         </div>
       </div>`;
     document.getElementById('quitBtn').onclick = () => {
-      if (confirm('풀이를 그만둘까요? 지금까지 푼 건 저장되지 않아요.')) { setTabs(true); renderQuiz(); }
+      const msg = mode === 'study'
+        ? '풀이를 그만둘까요? 채점한 문항의 회독·정답률은 남지만 오답노트에는 들어가지 않아요.'
+        : '풀이를 그만둘까요? 지금까지 푼 건 저장되지 않아요.';
+      if (confirm(msg)) { setTabs(true); renderApp(); }
     };
     document.getElementById('prevBtn').onclick = () => { if (i > 0){ i--; draw(); } };
     document.getElementById('listBtn').onclick = openJump;
@@ -794,6 +831,7 @@ function startQuiz(list, mode, label, startAt = 0){
   function gradeOne(){
     graded = true;
     gradedIdx.add(i);
+    qRecord(list[i].id, answers[i], list[i].correct_answer);
     paintGraded(true);
   }
 
@@ -861,8 +899,12 @@ function startQuiz(list, mode, label, startAt = 0){
     const score = Math.round(correct / list.length * 100);
 
     app.innerHTML = `<div class="empty">채점하고 오답노트에 옮기는 중…</div>`;
+    // 해설 모드는 채점할 때 이미 기록했으니, 그때 채점하지 않은 답만 기록한다
+    for (let k = 0; k < list.length; k++){
+      if (answers[k] !== null && !gradedIdx.has(k)) await qRecord(list[k].id, answers[k], list[k].correct_answer);
+    }
     const added = await pushWrongToNotes(wrong, label);
-    await recordAttempt({ label, mode, score, correct, total: list.length });
+    await recordAttempt({ subject: view === 'stats' ? list[0].subject : quizSel.subject, label, mode, score, correct, total: list.length });
 
     app.innerHTML = `
       <div class="result-big">
@@ -874,12 +916,12 @@ function startQuiz(list, mode, label, startAt = 0){
         <div class="row-actions" style="justify-content:center;margin-top:20px">
           ${wrong.length ? '<button class="btn" id="againBtn">틀린 것만 다시</button>' : ''}
           <button class="btn sec" id="toNotes">오답노트 보기</button>
-          <button class="btn sec" id="backBtn">문제풀이로</button>
+          <button class="btn sec" id="backBtn">${view === 'stats' ? '현황으로' : '문제풀이로'}</button>
         </div>
       </div>
       ${wrong.length ? `<h3 class="sec-h">틀린 문제</h3>${wrong.map(({q,my}) => resultCard(q, my)).join('')}` : ''}`;
     setTabs(true);
-    document.getElementById('backBtn').onclick = () => renderQuiz();
+    document.getElementById('backBtn').onclick = () => renderApp();
     document.getElementById('toNotes').onclick = () => go('notes');
     const ab = document.getElementById('againBtn');
     if (ab) ab.onclick = () => startQuiz(wrong.map(w => w.q), mode, label + ' (오답)');
@@ -935,15 +977,148 @@ async function pushWrongToNotes(wrong, label){
   return { created, bumped };
 }
 
-async function recordAttempt({ label, mode, score, correct, total }){
+async function recordAttempt({ subject, label, mode, score, correct, total }){
   const rec = { at: Date.now(), range_name: label, mode, score, correct, total };
   const list = [rec, ...((await metaGet('attempts')) || [])].slice(0, 30);
   await metaSet('attempts', list);
   await queue('attempt', {
-    subject_slug: quizSel.subject || '전체',
+    subject_slug: subject || '전체',
     cert_name: '사서직', cert_icon: '📚',
     range_name: label, mode, score, correct, total,
   });
+}
+
+/* ═══════════════ 현황 (문항별 회독·정답률) ═══════════════ */
+
+async function qRecord(questionId, picked, answer){
+  if (picked == null || !answer) return;
+  const row = { id: uuid(), question_id: questionId, picked, correct: picked === answer,
+    created_at: new Date().toISOString() };
+  const log = { ...row, ts: Date.now() };
+  qLog.push(log);
+  await idbPut('q_log', log);
+  await queue('qlog', row);
+}
+
+/* 다른 기기에서 푼 기록 내려받기 (같은 id는 덮어써서 중복 없음) */
+async function qPull(){
+  if (!navigator.onLine || !me) return;
+  try {
+    const rows = await fetchAll(() => sb.from('question_attempts')
+      .select('id,question_id,picked,correct,created_at').order('created_at').order('id'));
+    if (!rows.length) return;
+    await idbPutMany('q_log', rows.map(r => ({ ...r, ts: new Date(r.created_at).getTime() })));
+    qLog = await idbAll('q_log');
+    if (view === 'stats' && !tabsEl.classList.contains('hidden')) renderStats();
+  } catch (_) {}
+}
+
+/* 문항별 { n:회독 수, ok:맞힌 수, last:마지막 기록 } */
+function qStats(){
+  const m = new Map();
+  for (const l of qLog){
+    const s = m.get(l.question_id) || { n:0, ok:0, last:null };
+    s.n++; if (l.correct) s.ok++;
+    if (!s.last || l.ts >= s.last.ts) s.last = l;
+    m.set(l.question_id, s);
+  }
+  return m;
+}
+/* 마지막에 맞혔으면 아는 문제, 틀렸으면 모르는 문제 */
+const statusOf = s => !s ? 'new' : s.last.correct ? 'ok' : 'no';
+const rateOf = s => Math.round(s.ok / s.n * 100);
+const statPills = s => !s ? '<span class="pill st">미학습</span>' :
+  `<span class="pill st">${s.n}회독</span><span class="pill st ${s.last.correct ? 'ok' : 'bad'}">정답률 ${rateOf(s)}%</span>`;
+
+function countStatus(list, st){
+  const c = { new:0, no:0, ok:0 };
+  list.forEach(q => c[statusOf(st.get(q.id))]++);
+  return c;
+}
+function statBar(c){
+  const t = Math.max(1, c.new + c.no + c.ok);
+  return `<div class="st-bar"><i style="width:${c.new/t*100}%"></i><i class="no" style="width:${c.no/t*100}%"></i><i class="ok" style="width:${c.ok/t*100}%"></i></div>
+    <div class="st-key"><span><i></i>미학습 <b>${c.new}</b></span><span class="no"><i></i>모르는 문제 <b>${c.no}</b></span><span class="ok"><i></i>아는 문제 <b>${c.ok}</b></span></div>`;
+}
+const shortNo = q => {
+  const m = String(q.question_number || '').match(/^\d{4}\D?-0*(\d+)$/);
+  return m ? m[1] : q.question_number;
+};
+
+function renderStats(){
+  paintTabs();
+  if (!questions.length){
+    app.innerHTML = `<h1 class="page">현황</h1><div class="empty">문제풀이 탭에서 문제를 먼저 받아주세요.</div>`;
+    return;
+  }
+  if (statSel.exam) return renderStatList();
+  const st = qStats();
+  const solvable = questions.filter(q => q.correct_answer);
+  const subjects = uniq(solvable.map(q => q.subject));
+  if (!subjects.includes(statSel.subject)) statSel.subject = subjects[0] || '';
+  const mine = solvable.filter(q => (q.subject || '') === statSel.subject);
+  const exams = uniq(mine.map(q => q.exam)).reverse();
+  app.innerHTML = `
+    <h1 class="page">현황</h1>
+    <p class="lede">마지막에 맞혔으면 아는 문제, 틀렸으면 모르는 문제예요.</p>
+    <div class="chips">${subjects.map(s =>
+      `<button class="chip" data-s="${esc(s)}" aria-pressed="${s === statSel.subject}">${esc(s)}</button>`).join('')}</div>
+    <div class="note" style="margin-bottom:16px"><div class="st-top"><b>전체</b><span>문제 ${mine.length}</span></div>${statBar(countStatus(mine, st))}</div>
+    <div class="st-grid">${exams.map(e => {
+      const l = mine.filter(q => q.exam === e);
+      return `<button class="st-card" data-e="${esc(e)}"><div class="st-top"><b>${esc(e)}</b><span>문제 ${l.length}</span></div>${statBar(countStatus(l, st))}</button>`;
+    }).join('')}</div>`;
+  app.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { statSel.subject = b.dataset.s; renderStats(); });
+  app.querySelectorAll('[data-e]').forEach(b => b.onclick = () => {
+    Object.assign(statSel, { exam:b.dataset.e, status:'', rounds:'', rate:'' }); renderStats(); scrollTo(0, 0);
+  });
+}
+
+function renderStatList(){
+  const st = qStats();
+  const all = sortQuestions(questions.filter(q => q.correct_answer && (q.subject || '') === statSel.subject && q.exam === statSel.exam));
+  const c = countStatus(all, st);
+  const list = all.filter(q => {
+    const s = st.get(q.id), n = s ? s.n : 0;
+    if (statSel.status && statusOf(s) !== statSel.status) return false;
+    if (statSel.rounds && (statSel.rounds === '3' ? n < 3 : n !== Number(statSel.rounds))) return false;
+    if (statSel.rate){
+      if (!s) return false;
+      const r = rateOf(s);
+      if (statSel.rate === 'low' ? r >= 50 : statSel.rate === 'mid' ? (r < 50 || r === 100) : r !== 100) return false;
+    }
+    return true;
+  });
+  const opts = (cur, arr) => arr.map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
+  app.innerHTML = `
+    <button class="link" id="stBack" style="margin-left:-6px">← 회차 목록</button>
+    <h1 class="page">${esc(statSel.exam)}</h1>
+    <p class="lede">${esc(statSel.subject)}</p>
+    ${statBar(c)}
+    <div class="chips" style="margin-top:16px;align-items:center">
+      ${[['','전체',all.length],['new','미학습',c.new],['no','모르는 문제',c.no],['ok','아는 문제',c.ok]].map(([v,l,n]) =>
+        `<button class="chip" data-f="${v}" aria-pressed="${statSel.status === v}">${l} ${n}</button>`).join('')}
+      <select class="st-sel" id="fRounds" aria-label="회독">${opts(statSel.rounds, [['','회독 전체'],['1','1회독'],['2','2회독'],['3','3회독 이상']])}</select>
+      <select class="st-sel" id="fRate" aria-label="정답률">${opts(statSel.rate, [['','정답률 전체'],['low','50% 미만'],['mid','50~99%'],['full','100%']])}</select>
+    </div>
+    <div class="toolbar"><button class="btn" id="stGo" ${list.length ? '' : 'disabled'}>${list.length}문항 풀기</button></div>
+    ${list.length ? list.map((q, k) => `
+      <article class="note">
+        <div class="meta"><span class="pill">${esc(shortNo(q))}번</span>${q.category ? `<span class="pill">${esc(q.category)}</span>` : ''}${statPills(st.get(q.id))}</div>
+        <div class="q">${esc(q.content)}</div>
+        ${q.image_url ? `<img class="qimg" src="${esc(q.image_url)}" alt="문제 이미지" loading="lazy" />` : ''}
+        <ul class="choices">${[q.choice1,q.choice2,q.choice3,q.choice4].map((x, j) => x && String(x).trim()
+          ? `<li><span class="n">${j+1}</span><span>${esc(x)}</span></li>` : '').join('')}</ul>
+        <details><summary>정답 펼치기</summary><div class="block"><h4>정답 ${q.correct_answer}번</h4>${esc(q.explanation || '해설이 없어요')}</div></details>
+        <div class="row-actions"><button class="btn sec" data-k="${k}">이 문제 풀기</button></div>
+      </article>`).join('') : '<div class="empty">조건에 맞는 문제가 없어요.</div>'}`;
+  document.getElementById('stBack').onclick = () => { statSel.exam = null; renderStats(); scrollTo(0, 0); };
+  app.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { statSel.status = b.dataset.f; renderStats(); });
+  document.getElementById('fRounds').onchange = e => { statSel.rounds = e.target.value; renderStats(); };
+  document.getElementById('fRate').onchange = e => { statSel.rate = e.target.value; renderStats(); };
+  const label = statSel.subject + ' · ' + statSel.exam;
+  document.getElementById('stGo').onclick = () => { startQuiz(list, 'study', label); scrollTo(0, 0); };
+  app.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { startQuiz([list[Number(b.dataset.k)]], 'study', label); scrollTo(0, 0); });
 }
 
 /* ─────────────── 오답노트 목록 ─────────────── */
@@ -1341,6 +1516,7 @@ function startReview(pool){
     const n = queueList[i];
     const ok = picked === n.correct_answer;
     log.push({ id:n.id, ok });
+    if (n.question_id) qRecord(n.question_id, picked, n.correct_answer);
     app.querySelectorAll('.opt').forEach(b => {
       const k = Number(b.dataset.k);
       if (k === n.correct_answer) b.classList.add('correct');
