@@ -371,10 +371,14 @@ function paintStatus(){
     : (pending ? `동기화 대기 ${pending}건` : (me ? '동기화됨' : '로그인 안 됨'));
 }
 
+/* 원본 사이트는 과목을 영문 이름으로 구분한다. 이 값이 맞아야 그쪽 오답노트·라이브러리에 보인다 */
+const SUBJECT_SLUG = { '정보봉사개론':'info-service', '자료조직개론':'cataloging' };
+
 /* 대기열 한 건 올리기. 성공(또는 버려도 되는 기록)이면 null, 실패면 error를 돌려준다 */
 async function pushItem(item){
   if (item.op === 'attempt'){
-    return (await sb.from('attempts').insert({ ...item.payload, user_id: me.id })).error;
+    return (await sb.from('attempts').insert({ ...item.payload,
+      subject_slug: SUBJECT_SLUG[item.payload.subject_slug] || item.payload.subject_slug, user_id: me.id })).error;
   }
   if (item.op === 'memo' || item.op === 'qlog'){
     const { error } = await sb.from(item.op === 'memo' ? 'memo_attempts' : 'question_attempts')
@@ -386,7 +390,8 @@ async function pushItem(item){
     const { error } = await sb.from('wrong_notes').delete().eq('id', item.payload.id);
     return error && error.code === 'PGRST116' ? null : error;
   }
-  const row = { ...item.payload, user_id: me.id };
+  const row = { ...item.payload, user_id: me.id,
+    subject_slug: item.payload.subject_slug || SUBJECT_SLUG[item.payload.subject] || null };
   const { error } = await sb.from('wrong_notes').upsert(row, { onConflict:'id' });
   // 원본 문제가 서버에서 지워졌으면 연결만 끊고 오답 내용은 그대로 올린다
   if (error && error.code === '23503' && /question_id/.test(error.message + (error.details || ''))){
